@@ -1,0 +1,136 @@
+package com.ishii.geminireceiptscanner.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.ishii.geminireceiptscanner.ReceiptScannerApp
+import com.ishii.geminireceiptscanner.data.ProcessAndUploadOutcome
+import com.ishii.geminireceiptscanner.model.ReceiptRecord
+import com.ishii.geminireceiptscanner.model.ReceiptStats
+import com.ishii.geminireceiptscanner.model.ScannerSettings
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+
+class ScannerViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = ReceiptScannerApp.getRepository(application)
+
+    val settings: StateFlow<ScannerSettings> = repository.settings
+    val records: StateFlow<List<ReceiptRecord>> = repository.records
+    val stats: StateFlow<ReceiptStats> = repository.stats
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    fun createTempCaptureFile(): File = repository.createTempCaptureFile()
+
+    fun deleteTempFile(file: File?) = repository.deleteTempFile(file)
+
+    suspend fun loadPreviewBitmap(file: File): Bitmap? = repository.loadPreviewBitmap(file)
+
+    fun refreshStatsForDate() {
+        repository.historyStore.refreshDateRolloverStats()
+    }
+
+    fun clearBanner() {
+        _statusBanner.value = null
+    }
+
+    fun saveSettings(updated: ScannerSettings) {
+        repository.saveSettings(updated)
+        _statusBanner.value = "設定を暗号化保存しました"
+    }
+
+    fun uploadCapturedReceipt(rawCaptureFile: File) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                when (val outcome = repository.uploadCapturedFile(rawCaptureFile)) {
+                    is ProcessAndUploadOutcome.Uploaded -> {
+                        _statusBanner.value = "送信完了＆端末キャッシュを削除しました（${outcome.fileName}）"
+                    }
+                    is ProcessAndUploadOutcome.QueuedForRetry -> {
+                        _statusBanner.value = "送信失敗のため再送信キューに保留しました：${outcome.reason}"
+                    }
+                    is ProcessAndUploadOutcome.FailedBeforeQueue -> {
+                        _statusBanner.value = "処理エラー：${outcome.reason}"
+                    }
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun uploadGalleryReceipt(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                when (val outcome = repository.uploadGalleryUri(uri)) {
+                    is ProcessAndUploadOutcome.Uploaded -> {
+                        _statusBanner.value = "送信完了＆一時ファイルを削除しました（${outcome.fileName}）"
+                    }
+                    is ProcessAndUploadOutcome.QueuedForRetry -> {
+                        _statusBanner.value = "送信失敗のため再送信キューに保留しました：${outcome.reason}"
+                    }
+                    is ProcessAndUploadOutcome.FailedBeforeQueue -> {
+                        _statusBanner.value = "読み込みエラー：${outcome.reason}"
+                    }
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun retryRecord(recordId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                when (val outcome = repository.retryRecord(recordId)) {
+                    is ProcessAndUploadOutcome.Uploaded -> {
+                        _statusBanner.value = "再送信に成功＆端末キャッシュを削除しました（${outcome.fileName}）"
+                    }
+                    is ProcessAndUploadOutcome.QueuedForRetry -> {
+                        _statusBanner.value = "再送信に失敗しました：${outcome.reason}"
+                    }
+                    is ProcessAndUploadOutcome.FailedBeforeQueue -> {
+                        _statusBanner.value = outcome.reason
+                    }
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun retryAllPending() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val (ok, fail) = repository.retryAllPending()
+                _statusBanner.value = when {
+                    ok > 0 && fail == 0 -> "保留中の${ok}件をすべて送信＆削除しました"
+                    ok > 0 && fail > 0 -> "${ok}件送信完了 / ${fail}件は再送信待機中です"
+                    fail > 0 -> "再送信に失敗しました（通信状況またはGAS URLを確認してください）"
+                    else -> "再送信対象のレシートはありません"
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun discardPendingRecord(recordId: String) {
+        repository.discardPendingRecord(recordId)
+        _statusBanner.value = "保留中のレシート一時ファイルを削除しました"
+    }
+}
