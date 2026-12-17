@@ -7,9 +7,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ishii.geminireceiptscanner.ReceiptScannerApp
 import com.ishii.geminireceiptscanner.data.ProcessAndUploadOutcome
+import com.ishii.geminireceiptscanner.model.BatchPhase
 import com.ishii.geminireceiptscanner.model.ReceiptRecord
 import com.ishii.geminireceiptscanner.model.ReceiptStats
 import com.ishii.geminireceiptscanner.model.ScannerSettings
+import com.ishii.geminireceiptscanner.model.UploadProgressState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +28,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _uploadProgress = MutableStateFlow<UploadProgressState?>(null)
+    val uploadProgress: StateFlow<UploadProgressState?> = _uploadProgress.asStateFlow()
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
@@ -55,6 +60,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     fun uploadCapturedReceipt(rawCaptureFile: File) {
         viewModelScope.launch {
             _isBusy.value = true
+            _uploadProgress.value = UploadProgressState(BatchPhase.UPLOADING, current = 1, total = 1)
             try {
                 when (val outcome = repository.uploadCapturedFile(rawCaptureFile)) {
                     is ProcessAndUploadOutcome.Uploaded -> {
@@ -69,28 +75,51 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             } finally {
+                _uploadProgress.value = null
                 _isBusy.value = false
             }
         }
     }
 
-    fun uploadGalleryReceipt(uri: Uri) {
+    fun uploadGalleryReceipts(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
             _isBusy.value = true
             try {
-                when (val outcome = repository.uploadGalleryUri(uri)) {
-                    is ProcessAndUploadOutcome.Uploaded -> {
-                        val label = formatUploadedLabel(outcome)
-                        _statusBanner.value = "送信完了＆一時ファイル削除済（$label）"
+                if (uris.size == 1) {
+                    _uploadProgress.value = UploadProgressState(BatchPhase.UPLOADING, current = 1, total = 1)
+                    when (val outcome = repository.uploadGalleryUri(uris.first())) {
+                        is ProcessAndUploadOutcome.Uploaded -> {
+                            val label = formatUploadedLabel(outcome)
+                            _statusBanner.value = "送信完了＆一時ファイル削除済（$label）"
+                        }
+                        is ProcessAndUploadOutcome.QueuedForRetry -> {
+                            _statusBanner.value = "送信失敗のため再送信キューに保留しました：${outcome.reason}"
+                        }
+                        is ProcessAndUploadOutcome.FailedBeforeQueue -> {
+                            _statusBanner.value = "読み込みエラー：${outcome.reason}"
+                        }
                     }
-                    is ProcessAndUploadOutcome.QueuedForRetry -> {
-                        _statusBanner.value = "送信失敗のため再送信キューに保留しました：${outcome.reason}"
+                } else {
+                    val summary = repository.uploadGalleryUris(uris) { progress ->
+                        _uploadProgress.value = progress
                     }
-                    is ProcessAndUploadOutcome.FailedBeforeQueue -> {
-                        _statusBanner.value = "読み込みエラー：${outcome.reason}"
+                    _statusBanner.value = when {
+                        summary.stagedCount == 0 ->
+                            "選択した${summary.totalRequested}枚の読み込みに失敗しました"
+                        summary.failedCount == 0 && summary.prepareFailedCount == 0 ->
+                            "${summary.succeededCount}枚のレシートを送信完了＆端末から自動削除しました"
+                        summary.succeededCount > 0 -> {
+                            val pendingNote = if (summary.failedCount > 0) "・${summary.failedCount}枚は再送信待機中" else ""
+                            val readErrNote = if (summary.prepareFailedCount > 0) "・${summary.prepareFailedCount}枚は読込失敗" else ""
+                            "${summary.totalRequested}枚中 ${summary.succeededCount}枚送信完了${pendingNote}${readErrNote}"
+                        }
+                        else ->
+                            "${summary.failedCount}枚の送信に失敗しました（キャッシュに保持済・再送信できます）"
                     }
                 }
             } finally {
+                _uploadProgress.value = null
                 _isBusy.value = false
             }
         }
@@ -99,6 +128,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     fun retryRecord(recordId: String) {
         viewModelScope.launch {
             _isBusy.value = true
+            _uploadProgress.value = UploadProgressState(BatchPhase.RETRYING, current = 1, total = 1)
             try {
                 when (val outcome = repository.retryRecord(recordId)) {
                     is ProcessAndUploadOutcome.Uploaded -> {
@@ -113,6 +143,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             } finally {
+                _uploadProgress.value = null
                 _isBusy.value = false
             }
         }
@@ -131,7 +162,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isBusy.value = true
             try {
-                val (ok, fail) = repository.retryAllPending()
+                val (ok, fail) = repository.retryAllPending { progress ->
+                    _uploadProgress.value = progress
+                }
                 _statusBanner.value = when {
                     ok > 0 && fail == 0 -> "保留中の${ok}件をすべて送信＆削除しました"
                     ok > 0 && fail > 0 -> "${ok}件送信完了 / ${fail}件は再送信待機中です"
@@ -139,6 +172,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                     else -> "再送信対象のレシートはありません"
                 }
             } finally {
+                _uploadProgress.value = null
                 _isBusy.value = false
             }
         }

@@ -43,9 +43,9 @@ class ReceiptHistoryStore(context: Context) {
     private var payload: ReceiptStorePayload = loadPayload()
 
     init {
-        // Recover any interrupted UPLOADING entries into PENDING_RETRY if their cache file still exists
+        // Recover any interrupted QUEUED/UPLOADING entries into PENDING_RETRY if their cache file still exists
         val recovered = payload.records.mapNotNull { rec ->
-            if (rec.status == UploadStatus.UPLOADING) {
+            if (rec.status == UploadStatus.UPLOADING || rec.status == UploadStatus.QUEUED) {
                 val exists = rec.cachedFilePath?.let { File(it).exists() } == true
                 if (exists) {
                     rec.copy(status = UploadStatus.PENDING_RETRY, errorMessage = "前回送信が中断されました")

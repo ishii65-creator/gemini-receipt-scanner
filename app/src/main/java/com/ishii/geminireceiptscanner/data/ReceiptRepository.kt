@@ -3,14 +3,17 @@ package com.ishii.geminireceiptscanner.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import com.ishii.geminireceiptscanner.model.BatchPhase
 import com.ishii.geminireceiptscanner.model.ParsedReceiptInfo
 import com.ishii.geminireceiptscanner.model.ReceiptRecord
 import com.ishii.geminireceiptscanner.model.ReceiptStats
 import com.ishii.geminireceiptscanner.model.ScannerSettings
+import com.ishii.geminireceiptscanner.model.UploadProgressState
 import com.ishii.geminireceiptscanner.model.UploadStatus
 import com.ishii.geminireceiptscanner.network.GasReceiptUploader
 import com.ishii.geminireceiptscanner.network.GasUploadResult
 import com.ishii.geminireceiptscanner.widget.ReceiptScannerWidget
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.util.UUID
@@ -25,6 +28,14 @@ sealed class ProcessAndUploadOutcome {
     data class QueuedForRetry(val fileName: String, val reason: String) : ProcessAndUploadOutcome()
     data class FailedBeforeQueue(val reason: String) : ProcessAndUploadOutcome()
 }
+
+data class BatchUploadSummary(
+    val totalRequested: Int,
+    val stagedCount: Int,
+    val succeededCount: Int,
+    val failedCount: Int,
+    val prepareFailedCount: Int
+)
 
 class ReceiptRepository(context: Context) {
 
@@ -71,6 +82,110 @@ class ReceiptRepository(context: Context) {
         return enqueueAndUploadCompressed(compressed, currentSettings)
     }
 
+    /**
+     * Copies & compresses all selected gallery URIs into app-private cacheDir sequentially,
+     * enqueues them in history, and then uploads them strictly one-by-one (serially) to GAS
+     * to prevent GAS congestion / HTTP 503 errors.
+     * - On status == "success", the cached file is immediately deleted and stats/history update.
+     * - On failure (e.g. 503 / timeout), that item stays in cacheDir as PENDING_RETRY while
+     *   remaining items continue uploading.
+     */
+    suspend fun uploadGalleryUris(
+        uris: List<Uri>,
+        onProgress: (UploadProgressState) -> Unit = {}
+    ): BatchUploadSummary {
+        if (uris.isEmpty()) {
+            return BatchUploadSummary(0, 0, 0, 0, 0)
+        }
+
+        val currentSettings = settingsStore.current()
+        val staged = mutableListOf<Pair<ReceiptRecord, File>>()
+        var prepareFailed = 0
+
+        // Phase 1: Sequentially copy & compress all selected URIs into app-private cacheDir and enqueue
+        uris.forEachIndexed { index, uri ->
+            onProgress(
+                UploadProgressState(
+                    phase = BatchPhase.PREPARING,
+                    current = index + 1,
+                    total = uris.size
+                )
+            )
+            val compressed = runCatching {
+                imageProcessor.compressGalleryUri(
+                    uri = uri,
+                    prefix = currentSettings.filePrefix,
+                    sequenceIndex = if (uris.size > 1) index + 1 else null
+                )
+            }.getOrNull()
+
+            if (compressed == null) {
+                prepareFailed++
+            } else {
+                val record = ReceiptRecord(
+                    id = UUID.randomUUID().toString(),
+                    fileName = compressed.fileName,
+                    createdAtMillis = System.currentTimeMillis() + index,
+                    status = UploadStatus.QUEUED,
+                    cachedFilePath = compressed.file.absolutePath,
+                    fileSizeKb = compressed.sizeKb
+                )
+                historyStore.upsertRecord(record)
+                staged.add(record to compressed.file)
+            }
+        }
+
+        if (staged.isEmpty()) {
+            return BatchUploadSummary(
+                totalRequested = uris.size,
+                stagedCount = 0,
+                succeededCount = 0,
+                failedCount = 0,
+                prepareFailedCount = prepareFailed
+            )
+        }
+
+        // Phase 2: Strictly serial 1-by-1 upload to GAS
+        var succeeded = 0
+        var failed = 0
+        staged.forEachIndexed { index, (record, cachedFile) ->
+            onProgress(
+                UploadProgressState(
+                    phase = BatchPhase.UPLOADING,
+                    current = index + 1,
+                    total = staged.size,
+                    succeeded = succeeded,
+                    failed = failed
+                )
+            )
+            historyStore.upsertRecord(record.copy(status = UploadStatus.UPLOADING, errorMessage = null))
+            when (executeUploadAndCleanup(record, cachedFile, currentSettings)) {
+                is ProcessAndUploadOutcome.Uploaded -> succeeded++
+                else -> failed++
+            }
+            onProgress(
+                UploadProgressState(
+                    phase = BatchPhase.UPLOADING,
+                    current = index + 1,
+                    total = staged.size,
+                    succeeded = succeeded,
+                    failed = failed
+                )
+            )
+            if (index < staged.lastIndex) {
+                delay(SERIAL_UPLOAD_INTERVAL_MS)
+            }
+        }
+
+        return BatchUploadSummary(
+            totalRequested = uris.size,
+            stagedCount = staged.size,
+            succeededCount = succeeded,
+            failedCount = failed,
+            prepareFailedCount = prepareFailed
+        )
+    }
+
     suspend fun retryRecord(recordId: String): ProcessAndUploadOutcome {
         val record = historyStore.findRecord(recordId)
             ?: return ProcessAndUploadOutcome.FailedBeforeQueue("対象レコードが見つかりません")
@@ -86,14 +201,28 @@ class ReceiptRepository(context: Context) {
         return executeUploadAndCleanup(record, cachedFile, currentSettings)
     }
 
-    suspend fun retryAllPending(): Pair<Int, Int> {
+    suspend fun retryAllPending(
+        onProgress: (UploadProgressState) -> Unit = {}
+    ): Pair<Int, Int> {
         val pending = historyStore.getPendingRecords()
         var succeeded = 0
         var failed = 0
-        for (rec in pending) {
+        pending.forEachIndexed { index, rec ->
+            onProgress(
+                UploadProgressState(
+                    phase = BatchPhase.RETRYING,
+                    current = index + 1,
+                    total = pending.size,
+                    succeeded = succeeded,
+                    failed = failed
+                )
+            )
             when (retryRecord(rec.id)) {
                 is ProcessAndUploadOutcome.Uploaded -> succeeded++
                 else -> failed++
+            }
+            if (index < pending.lastIndex) {
+                delay(SERIAL_UPLOAD_INTERVAL_MS)
             }
         }
         return succeeded to failed
@@ -172,5 +301,10 @@ class ReceiptRepository(context: Context) {
                 ProcessAndUploadOutcome.QueuedForRetry(record.fileName, result.reason)
             }
         }
+    }
+
+    companion object {
+        // Gentle spacing between serial GAS uploads to reduce 503 burst throttling
+        private const val SERIAL_UPLOAD_INTERVAL_MS = 400L
     }
 }

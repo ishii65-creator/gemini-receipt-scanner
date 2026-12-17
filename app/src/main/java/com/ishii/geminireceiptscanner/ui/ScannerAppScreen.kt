@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -84,14 +85,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.ishii.geminireceiptscanner.R
+import com.ishii.geminireceiptscanner.model.BatchPhase
 import com.ishii.geminireceiptscanner.model.ReceiptRecord
 import com.ishii.geminireceiptscanner.model.ReceiptStats
 import com.ishii.geminireceiptscanner.model.ScannerSettings
+import com.ishii.geminireceiptscanner.model.UploadProgressState
 import com.ishii.geminireceiptscanner.model.UploadStatus
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+private const val MAX_GALLERY_PICK_COUNT = 20
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,6 +109,7 @@ fun ScannerAppScreen(
     val records by viewModel.records.collectAsState()
     val stats by viewModel.stats.collectAsState()
     val isBusy by viewModel.isBusy.collectAsState()
+    val uploadProgress by viewModel.uploadProgress.collectAsState()
     val statusBanner by viewModel.statusBanner.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -136,10 +142,10 @@ fun ScannerAppScreen(
     }
 
     val galleryPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.uploadGalleryReceipt(uri)
+        ActivityResultContracts.PickMultipleVisualMedia(MAX_GALLERY_PICK_COUNT)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.uploadGalleryReceipts(uris)
         }
     }
 
@@ -233,6 +239,7 @@ fun ScannerAppScreen(
                 stats = stats,
                 records = records,
                 isBusy = isBusy,
+                uploadProgress = uploadProgress,
                 onCaptureClick = launchCamera,
                 onGalleryClick = {
                     galleryPickerLauncher.launch(
@@ -261,6 +268,7 @@ private fun HomeDashboardContent(
     stats: ReceiptStats,
     records: List<ReceiptRecord>,
     isBusy: Boolean,
+    uploadProgress: UploadProgressState?,
     onCaptureClick: () -> Unit,
     onGalleryClick: () -> Unit,
     onRetrySingleClick: (String) -> Unit,
@@ -273,20 +281,9 @@ private fun HomeDashboardContent(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        if (isBusy) {
+        if (isBusy || uploadProgress != null) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                    )
-                    Text(
-                        text = "レシートを圧縮して送信・Gemini AI 読み取り＆Notion 登録中…",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                UploadProgressCard(progress = uploadProgress)
             }
         }
 
@@ -330,7 +327,7 @@ private fun HomeDashboardContent(
             }
         }
 
-        // 2. Main Action Area: Large Camera Capture CTA + Gallery Picker
+        // 2. Main Action Area: Large Camera Capture CTA + Multi-Image Gallery Picker
         item {
             Card(
                 shape = RoundedCornerShape(24.dp),
@@ -391,14 +388,14 @@ private fun HomeDashboardContent(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "ギャラリーから選択",
+                            text = "ギャラリーから選択（複数可）",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
 
                     Text(
-                        text = "撮影したレシートは端末アルバムに保存せず、送信成功と同時にキャッシュから自動削除します。",
+                        text = "撮影したレシートは端末アルバムに保存せず、送信成功と同時にキャッシュから自動削除します（複数選択時は1枚ずつ順番に送信）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -514,6 +511,91 @@ private fun HomeDashboardContent(
         }
 
         item { Spacer(modifier = Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+private fun UploadProgressCard(progress: UploadProgressState?) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.5.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = progress?.statusText ?: "アップロード中...",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+
+                if (progress != null && progress.total > 1) {
+                    val percent = ((progress.current.toFloat() / progress.total.toFloat()) * 100f)
+                        .toInt()
+                        .coerceIn(0, 100)
+                    Text(
+                        text = "$percent%",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            if (progress != null && progress.total > 1) {
+                LinearProgressIndicator(
+                    progress = { (progress.current.toFloat() / progress.total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                val detail = when (progress.phase) {
+                    BatchPhase.PREPARING -> "選択画像をキャッシュへ順次コピー＆圧縮しています…"
+                    BatchPhase.UPLOADING, BatchPhase.RETRYING ->
+                        "1枚ずつ順番に送信中 · 完了 ${progress.succeeded}件 / エラー待機 ${progress.failed}件"
+                }
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                Text(
+                    text = "レシートを圧縮して送信・Gemini AI 読み取り＆Notion 登録中…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                )
+            }
+        }
     }
 }
 
@@ -637,6 +719,12 @@ private fun ReceiptHistoryRow(
                         imageVector = Icons.Rounded.ErrorOutline,
                         contentDescription = "再送信待機",
                         tint = Color(0xFFD97706),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    UploadStatus.QUEUED -> Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = "送信待機中",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp)
                     )
                     UploadStatus.UPLOADING -> CircularProgressIndicator(

@@ -13,6 +13,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -77,9 +78,10 @@ class ReceiptImageProcessor(context: Context) {
 
     suspend fun compressGalleryUri(
         uri: Uri,
-        prefix: String
+        prefix: String,
+        sequenceIndex: Int? = null
     ): CompressedReceiptFile = withContext(Dispatchers.IO) {
-        val fileName = buildReceiptFileName(prefix)
+        val fileName = buildReceiptFileName(prefix, sequenceIndex)
         val tempCopy = createTempCaptureFile()
         val outFile = File(queueDir, fileName)
         try {
@@ -113,10 +115,14 @@ class ReceiptImageProcessor(context: Context) {
             applyOrientationAndScale(decoded, orientation, maxEdge)
         }
 
-    private fun buildReceiptFileName(prefix: String): String {
-        val safePrefix = prefix.trim().replace(Regex("[^A-Za-z0-9_\\-]"), "").ifBlank { "receipt_" }
+    private fun buildReceiptFileName(prefix: String, sequenceIndex: Int? = null): String {
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-        return "${safePrefix}${stamp}.jpg"
+        return buildUniqueReceiptFileName(
+            prefix = prefix,
+            timestamp = stamp,
+            sequenceIndex = sequenceIndex,
+            exists = { candidate -> File(queueDir, candidate).exists() }
+        )
     }
 
     private fun readExifOrientation(file: File): Int {
@@ -217,5 +223,28 @@ class ReceiptImageProcessor(context: Context) {
     companion object {
         const val MAX_LONG_EDGE_PX = 1600
         const val JPEG_QUALITY = 80
+
+        internal fun buildUniqueReceiptFileName(
+            prefix: String,
+            timestamp: String,
+            sequenceIndex: Int? = null,
+            exists: (String) -> Boolean = { false }
+        ): String {
+            val safePrefix = prefix.trim().replace(Regex("[^A-Za-z0-9_\\-]"), "").ifBlank { "receipt_" }
+            val initial = if (sequenceIndex != null && sequenceIndex > 0) {
+                "${safePrefix}${timestamp}_${String.format(Locale.US, "%02d", sequenceIndex)}.jpg"
+            } else {
+                "${safePrefix}${timestamp}.jpg"
+            }
+            if (!exists(initial)) return initial
+
+            var suffix = (sequenceIndex ?: 0) + 1
+            while (suffix < 1000) {
+                val candidate = "${safePrefix}${timestamp}_${String.format(Locale.US, "%02d", suffix)}.jpg"
+                if (!exists(candidate)) return candidate
+                suffix++
+            }
+            return "${safePrefix}${timestamp}_${System.nanoTime()}.jpg"
+        }
     }
 }
