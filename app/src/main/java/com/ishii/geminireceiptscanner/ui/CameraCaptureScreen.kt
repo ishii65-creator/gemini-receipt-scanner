@@ -390,7 +390,7 @@ fun CameraCaptureScreen(
                     ) {
                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Googleドライブへ送信", fontWeight = FontWeight.Bold)
+                        Text("送信", fontWeight = FontWeight.Bold)
                     }
                 }
             }

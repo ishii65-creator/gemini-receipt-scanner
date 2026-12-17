@@ -95,7 +95,10 @@ import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ScannerAppScreen(viewModel: ScannerViewModel) {
+fun ScannerAppScreen(
+    viewModel: ScannerViewModel,
+    openCameraTrigger: Int = 0
+) {
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsState()
     val records by viewModel.records.collectAsState()
@@ -150,6 +153,13 @@ fun ScannerAppScreen(viewModel: ScannerViewModel) {
         }
     }
 
+    LaunchedEffect(openCameraTrigger) {
+        if (openCameraTrigger > 0) {
+            selectedTab = 0
+            launchCamera()
+        }
+    }
+
     if (showCameraScreen) {
         CameraCaptureScreen(
             createTempCaptureFile = viewModel::createTempCaptureFile,
@@ -185,7 +195,7 @@ fun ScannerAppScreen(viewModel: ScannerViewModel) {
                             )
                             Text(
                                 text = if (settings.gasWebAppUrl.isNotBlank()) {
-                                    "Google Drive 自動送信・送信後キャッシュ削除"
+                                    "Drive保存・Gemini AI読取・Notion自動登録"
                                 } else {
                                     "設定タブで GAS Webアプリ URL を登録してください"
                                 },
@@ -272,7 +282,7 @@ private fun HomeDashboardContent(
                             .clip(RoundedCornerShape(8.dp))
                     )
                     Text(
-                        text = "レシートを圧縮して Google ドライブへ送信中…",
+                        text = "レシートを圧縮して送信・Gemini AI 読み取り＆Notion 登録中…",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -306,7 +316,7 @@ private fun HomeDashboardContent(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "設定タブで Google Drive 連携 GAS URL を登録すると、撮影後すぐに自動送信されます。",
+                                text = "設定タブで GAS Webアプリ URL を登録すると、撮影後すぐに Drive 保存・AI 読取・Notion 登録が自動実行されます。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -344,24 +354,24 @@ private fun HomeDashboardContent(
                     Button(
                         onClick = onCaptureClick,
                         enabled = !isBusy,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(20.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(58.dp)
+                            .height(62.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.CameraAlt,
                             contentDescription = null,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "レシートを撮影して送信",
-                            fontSize = 16.sp,
+                            text = "レシートを撮影",
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -372,7 +382,7 @@ private fun HomeDashboardContent(
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .height(46.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PhotoLibrary,
@@ -594,8 +604,14 @@ private fun ReceiptHistoryRow(
             .toLocalDateTime()
             .format(DateTimeFormatter.ofPattern("MM/dd HH:mm"))
     }
+    val parsed = record.parsed
+    val displayTitle = parsed?.title?.takeIf { it.isNotBlank() } ?: record.fileName
+    val displayTotal = parsed?.total?.takeIf { it.isNotBlank() }
+    val displayCategory = parsed?.category?.takeIf { it.isNotBlank() }
+    val displaySummary = parsed?.summary?.takeIf { it.isNotBlank() }
 
     Card(
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
@@ -603,8 +619,9 @@ private fun ReceiptHistoryRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Top row: status icon + store title + total amount
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -630,38 +647,115 @@ private fun ReceiptHistoryRow(
 
                 Spacer(modifier = Modifier.width(10.dp))
 
-                Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                if (displayTotal != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = displayTotal,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Middle metadata row: category badge + timestamp + status
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (displayCategory != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = displayCategory,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Text(
+                    text = "$timeLabel · ${record.status.labelJa}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Summary block when GAS returned parsed.summary
+            if (displaySummary != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
                     Text(
-                        text = record.fileName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "$timeLabel · ${record.fileSizeKb} KB · ${record.status.labelJa}",
+                        text = displaySummary,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
 
-                if (record.status == UploadStatus.PENDING_RETRY) {
-                    FilledTonalButton(
-                        onClick = onRetryClick,
-                        enabled = !isBusy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("再送信", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
+            // Subtle file metadata when store title replaced fileName
+            if (parsed?.title?.isNotBlank() == true) {
+                Text(
+                    text = "${record.fileName} (${record.fileSizeKb} KB)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Pending retry reason & 1-tap retry controls
+            if (record.status == UploadStatus.PENDING_RETRY) {
+                if (!record.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = "理由：${record.errorMessage}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFB45309)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IconButton(
                         onClick = onDiscardClick,
                         enabled = !isBusy,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
@@ -670,15 +764,18 @@ private fun ReceiptHistoryRow(
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    FilledTonalButton(
+                        onClick = onRetryClick,
+                        enabled = !isBusy,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("再送信", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
-            }
-
-            if (record.status == UploadStatus.PENDING_RETRY && !record.errorMessage.isNullOrBlank()) {
-                Text(
-                    text = "理由：${record.errorMessage}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFB45309)
-                )
             }
         }
     }
@@ -736,7 +833,7 @@ private fun SettingsScreenContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Google Drive 連携設定",
+                    text = "GAS 連携設定",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
@@ -744,7 +841,7 @@ private fun SettingsScreenContent(
                 OutlinedTextField(
                     value = gasUrl,
                     onValueChange = { gasUrl = it },
-                    label = { Text("Google Drive 連携 GAS Webアプリ URL") },
+                    label = { Text("GAS Webアプリ URL") },
                     placeholder = { Text("https://script.google.com/macros/s/.../exec") },
                     singleLine = true,
                     visualTransformation = if (showGasUrl) VisualTransformation.None else PasswordVisualTransformation(),
@@ -764,7 +861,7 @@ private fun SettingsScreenContent(
                     value = folderId,
                     onValueChange = { folderId = it },
                     label = { Text("保存先 Google ドライブ フォルダID（任意）") },
-                    placeholder = { Text("空欄の場合は GAS 側の既定フォルダを使用") },
+                    placeholder = { Text("空欄の場合は GAS 側のデフォルトフォルダを使用") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -791,13 +888,14 @@ private fun SettingsScreenContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "送信JSON仕様（GAS doPost 受信形式）",
+                    text = "GAS Webアプリ 連携仕様",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "• POST Body (application/json): fileName, mimeType (\"image/jpeg\"), imageBase64 (長辺最大1600px / 品質80%), folderId\n" +
-                        "• 成功判定：レスポンス JSON の status == \"success\" を受信した瞬間に cacheDir 内の一時画像を自動削除し統計を加算します。",
+                    text = "• POST JSON: fileName, mimeType (\"image/jpeg\"), imageBase64 (長辺最大1600px / 品質80%), folderId\n" +
+                        "• GAS側処理：Googleドライブ保存 → Gemini AI レシート読取 → Notion『いろいろノート』へ「レシート」タグ付き自動登録\n" +
+                        "• レスポンス：status == \"success\" を受信した瞬間に cacheDir 内の一時画像を確実に削除し、parsed (title / total / category / summary) を履歴カードへ反映します。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

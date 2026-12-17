@@ -1,6 +1,7 @@
 package com.ishii.geminireceiptscanner.network
 
 import android.util.Log
+import com.ishii.geminireceiptscanner.model.ParsedReceiptInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -8,22 +9,30 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.text.NumberFormat
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 sealed class GasUploadResult {
-    data class Success(val message: String = "アップロード完了") : GasUploadResult()
+    data class Success(
+        val message: String = "アップロード完了",
+        val parsed: ParsedReceiptInfo? = null
+    ) : GasUploadResult()
+
     data class Failure(val reason: String) : GasUploadResult()
 }
 
 /**
  * Uploads compressed Base64 receipt images to a Google Apps Script (GAS) Web App via HTTP POST.
  * Explicitly enables followRedirects(true) and followSslRedirects(true) for GAS 302 responses.
+ * Parses optional `parsed` metadata (title / total / category / summary) returned by GAS
+ * after Drive upload, Gemini AI receipt reading, and Notion registration.
  */
 class GasReceiptUploader {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
@@ -79,8 +88,8 @@ class GasReceiptUploader {
         }
     }
 
-    private fun parseGasResponse(rawBody: String): GasUploadResult {
-        val parsed = runCatching {
+    internal fun parseGasResponse(rawBody: String): GasUploadResult {
+        val root = runCatching {
             val start = rawBody.indexOf('{')
             val end = rawBody.lastIndexOf('}')
             if (start >= 0 && end > start) {
@@ -90,20 +99,79 @@ class GasReceiptUploader {
             }
         }.getOrNull()
 
-        if (parsed == null) {
+        if (root == null) {
             return GasUploadResult.Failure("GASからの応答JSONを解析できませんでした")
         }
 
-        val status = parsed.optString("status").trim()
+        val status = optCleanString(root, "status")
         return if (status.equals("success", ignoreCase = true)) {
-            val msg = parsed.optString("message").trim().ifBlank { "Googleドライブへ保存しました" }
-            GasUploadResult.Success(msg)
+            val msg = optCleanString(root, "message").ifBlank { "Googleドライブへ保存＆Notion登録しました" }
+            val parsedInfo = extractParsedInfo(root.optJSONObject("parsed"))
+            GasUploadResult.Success(message = msg, parsed = parsedInfo)
         } else {
-            val err = parsed.optString("message").trim()
-                .ifBlank { parsed.optString("error").trim() }
+            val err = optCleanString(root, "message")
+                .ifBlank { optCleanString(root, "error") }
                 .ifBlank { "アップロード失敗 (status=${status.ifBlank { "unknown" }})" }
             GasUploadResult.Failure(err)
         }
+    }
+
+    private fun extractParsedInfo(parsedObj: JSONObject?): ParsedReceiptInfo? {
+        if (parsedObj == null) return null
+
+        val title = optCleanString(parsedObj, "title")
+            .ifBlank { optCleanString(parsedObj, "store") }
+            .ifBlank { optCleanString(parsedObj, "storeName") }
+        val total = extractFormattedTotal(parsedObj, "total")
+            .ifBlank { extractFormattedTotal(parsedObj, "amount") }
+        val category = optCleanString(parsedObj, "category")
+        val summary = optCleanString(parsedObj, "summary")
+            .ifBlank { optCleanString(parsedObj, "memo") }
+
+        val info = ParsedReceiptInfo(
+            title = title,
+            total = total,
+            category = category,
+            summary = summary
+        )
+        return if (info.hasDisplayData) info else null
+    }
+
+    private fun extractFormattedTotal(obj: JSONObject, key: String): String {
+        if (obj.isNull(key)) return ""
+        val raw = obj.opt(key) ?: return ""
+        return when (raw) {
+            is Number -> formatYenNumber(raw.toDouble())
+            else -> {
+                val text = raw.toString().trim()
+                if (text.isBlank() || text.equals("null", ignoreCase = true)) {
+                    ""
+                } else {
+                    val digitsOnly = text.replace(",", "").replace(" ", "")
+                    val numeric = digitsOnly.toDoubleOrNull()
+                    if (numeric != null && !text.contains("¥") && !text.contains("円") && !text.contains("$")) {
+                        formatYenNumber(numeric)
+                    } else {
+                        text
+                    }
+                }
+            }
+        }
+    }
+
+    private fun formatYenNumber(value: Double): String {
+        val nf = NumberFormat.getNumberInstance(Locale.JAPAN)
+        return if (value % 1.0 == 0.0) {
+            "¥${nf.format(value.toLong())}"
+        } else {
+            "¥${nf.format(value)}"
+        }
+    }
+
+    private fun optCleanString(obj: JSONObject, key: String): String {
+        if (obj.isNull(key)) return ""
+        val value = obj.optString(key, "").trim()
+        return if (value.equals("null", ignoreCase = true)) "" else value
     }
 
     companion object {

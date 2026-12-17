@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Gemini レシートスキャナー</string>
+    <string name="widget_label">レシート撮影（Geminiくん）</string>
+    <string name="widget_description">タップでカメラを直接起動してレシート撮影。2×1サイズでは今日の送信枚数も表示します。</string>
 </resources>

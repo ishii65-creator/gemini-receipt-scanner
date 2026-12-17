@@ -38,6 +38,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshStatsForDate() {
         repository.historyStore.refreshDateRolloverStats()
+        viewModelScope.launch {
+            repository.refreshWidgets()
+        }
     }
 
     fun clearBanner() {
@@ -55,7 +58,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             try {
                 when (val outcome = repository.uploadCapturedFile(rawCaptureFile)) {
                     is ProcessAndUploadOutcome.Uploaded -> {
-                        _statusBanner.value = "送信完了＆端末キャッシュを削除しました（${outcome.fileName}）"
+                        val label = formatUploadedLabel(outcome)
+                        _statusBanner.value = "送信完了＆端末削除済（$label）"
                     }
                     is ProcessAndUploadOutcome.QueuedForRetry -> {
                         _statusBanner.value = "送信失敗のため再送信キューに保留しました：${outcome.reason}"
@@ -76,7 +80,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             try {
                 when (val outcome = repository.uploadGalleryUri(uri)) {
                     is ProcessAndUploadOutcome.Uploaded -> {
-                        _statusBanner.value = "送信完了＆一時ファイルを削除しました（${outcome.fileName}）"
+                        val label = formatUploadedLabel(outcome)
+                        _statusBanner.value = "送信完了＆一時ファイル削除済（$label）"
                     }
                     is ProcessAndUploadOutcome.QueuedForRetry -> {
                         _statusBanner.value = "送信失敗のため再送信キューに保留しました：${outcome.reason}"
@@ -97,7 +102,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
             try {
                 when (val outcome = repository.retryRecord(recordId)) {
                     is ProcessAndUploadOutcome.Uploaded -> {
-                        _statusBanner.value = "再送信に成功＆端末キャッシュを削除しました（${outcome.fileName}）"
+                        val label = formatUploadedLabel(outcome)
+                        _statusBanner.value = "再送信完了＆端末削除済（$label）"
                     }
                     is ProcessAndUploadOutcome.QueuedForRetry -> {
                         _statusBanner.value = "再送信に失敗しました：${outcome.reason}"
@@ -110,6 +116,15 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 _isBusy.value = false
             }
         }
+    }
+
+    private fun formatUploadedLabel(outcome: ProcessAndUploadOutcome.Uploaded): String {
+        val parsed = outcome.parsed
+        val parts = listOfNotNull(
+            parsed?.title?.takeIf { it.isNotBlank() },
+            parsed?.total?.takeIf { it.isNotBlank() }
+        )
+        return if (parts.isNotEmpty()) parts.joinToString(" / ") else outcome.fileName
     }
 
     fun retryAllPending() {

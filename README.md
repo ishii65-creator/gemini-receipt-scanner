@@ -1,33 +1,38 @@
 # Gemini レシートスキャナー (`gemini-receipt-scanner`)
 
-カメラとレシートを持つ白いマスコット「Geminiくん」の Android レシート撮影＆Google ドライブ自動送信アプリです。
-撮影したレシート画像は端末のパブリック写真フォルダ（DCIM / MediaStore）には一切保存せず、アプリ専用キャッシュ領域（`cacheDir`）のみで処理し、Google ドライブへのアップロード完了と同時に自動削除します。
+カメラとレシートを持つ白いマスコット「Geminiくん」の Android レシート撮影＆GAS（Googleドライブ保存・Gemini AI 読み取り・Notion 自動登録）連携アプリです。
+撮影したレシート画像は端末のパブリック写真フォルダ（DCIM / MediaStore）には一切保存せず、アプリ専用キャッシュ領域（`cacheDir`）のみで処理し、GAS 側で処理が完了して `status == "success"` が返却された瞬間に端末から自動削除します。
 
 ## 主な機能
 
-1. **ホーム＆統計ダッシュボード**
-   - **今日 / 今月 / 先月 / 累計** の登録枚数をローカルタイムスタンプから自動集計して表示
-   - 大きく押しやすい **「レシートを撮影して送信」** ボタンと、既存写真を取り込める **「ギャラリーから選択」** ボタン
-   - 直近の送信履歴リスト（ファイル名・送信日時・ファイルサイズ・ステータス）と、失敗時のワンタップ再送信／まとめて再送信
+1. **ホーム画面＆送信履歴カード**
+   - 画面中央に大きく押しやすい **「レシートを撮影」** ボタンを配置（既存画像を選択できるギャラリー選択にも対応）
+   - 今日 / 今月 / 先月 / 累計 の送信枚数カウンター
+   - 直近の送信履歴リストに、GAS から返却された `parsed`（**店名 `title` / 合計金額 `total` / カテゴリ `category` / 要約 `summary`**）・送信日時・ステータス（送信完了 / 送信中 / 再送信待機）をカード表示
+   - 通信エラー時は一時ファイルを残し、ワンタップで再送信／まとめて一括再送信が可能
 
-2. **CameraX 撮影・圧縮・自動アップロード＆端末データ自動削除**
-   - CameraX によるレシート撮影（フラッシュ切替 `AUTO / ON / OFF`、レシート枠ガイド、撮影後プレビューでの「撮り直し / Googleドライブへ送信」確認）
-   - 撮影データおよびギャラリー選択画像のコピーは `cacheDir` 専用ディレクトリにのみ一時保存（DCIM / MediaStore 非保存）
-   - 長辺最大 `1600px`・JPEG 品質 `80%`（EXIF 回転補正付き）へ軽量圧縮して Base64 化し、OkHttp（`followRedirects(true)` / `followSslRedirects(true)`）で GAS Web アプリへ HTTP POST
-   - `{"status": "success"}` を受信した瞬間に `cacheDir` の一時ファイルを確実に削除（`file.delete()`）し、統計カウンターを `+1` 更新
-   - 通信エラー時は削除せずに再送信キュー（`PENDING_RETRY`）へ保持し、ワンタップで再送信可能
+2. **CameraX 撮影・圧縮・GAS送信・端末内自動削除**
+   - CameraX によるレシート撮影（シャッターボタン、フラッシュ切替 `AUTO / ON / OFF`、レシート枠ガイド、撮影後プレビューでの「送信 / 撮り直し」確認）
+   - 撮影画像は端末ギャラリー（DCIM / MediaStore）に保存せず、`cacheDir` 専用ディレクトリにのみ一時保存
+   - 長辺最大 `1600px`・JPEG 品質 `80%`（EXIF 回転補正付き）へ圧縮して Base64 化し、OkHttp（`followRedirects(true)` / `followSslRedirects(true)`）で GAS Web アプリへ HTTP POST
+   - GAS 側で Google ドライブ保存＋Gemini AI レシート読取＋Notion『いろいろノート』への「レシート」タグ付き自動登録が完了し `{"status": "success"}` を受信した瞬間に `cacheDir` 内の一時画像ファイルを確実に削除（`file.delete()`）
 
-3. **暗号化設定 (`EncryptedSharedPreferences`)**
-   - Google Drive 連携 GAS Webアプリ URL
-   - 保存先 Google ドライブ フォルダID（任意指定）
+3. **かんたんホーム画面ウィジェット（Jetpack Glance）**
+   - `androidx.glance:glance-appwidget` による 1×1（コンパクト）／ 2×1（スリム）対応ウィジェット
+   - ジェミニくんのミニアイコンと「レシート撮影」クイック起動アクション（タップでアプリ内のカメラ撮影画面が直接開く）
+   - 2×1 サイズでは「今日 ◯枚」の簡易カウントもリアルタイム表示
+
+4. **暗号化設定 (`EncryptedSharedPreferences`)**
+   - GAS Webアプリ URL
+   - 保存先 Google ドライブ フォルダID（任意指定・空欄時は GAS 側のデフォルトフォルダを使用）
    - ファイル名プレフィックス（デフォルト: `receipt_` → `receipt_yyyyMMdd_HHmmss.jpg`）
 
-4. **Adaptive Icon**
-   - ゴールデンイエロー〜アンバーのグラデーション背景に、カメラとレシートを持つ白い星アンテナ付き「Geminiくん」をセーフゾーン内（62%）に収めた `mipmap-anydpi-v26` + 全5解像度アイコン
+5. **Adaptive Icon**
+   - ゴールデンイエロー〜アンバー背景に、カメラとレシートを持つ白い星アンテナ付きマスコット「Geminiくん」をセーフゾーン内に収めた `mipmap-anydpi-v26/ic_launcher.xml`, `ic_launcher_round.xml` および全解像度リソース一式
 
 ## GAS Webアプリ (`doPost`) 連携仕様
 
-アプリは以下の JSON を `application/json` で HTTP POST します：
+### リクエスト（HTTP POST `application/json`）
 
 ```json
 {
@@ -38,27 +43,17 @@
 }
 ```
 
-GAS 側サンプル実装：
+### レスポンス（JSON）
 
-```javascript
-function doPost(e) {
-  try {
-    const payload = JSON.parse(e.postData.contents);
-    const bytes = Utilities.base64Decode(payload.imageBase64);
-    const blob = Utilities.newBlob(bytes, payload.mimeType || 'image/jpeg', payload.fileName);
-
-    const folder = payload.folderId
-      ? DriveApp.getFolderById(payload.folderId)
-      : DriveApp.getRootFolder();
-    const file = folder.createFile(blob);
-
-    return ContentService
-      .createTextOutput(JSON.stringify({ status: 'success', fileId: file.getId(), fileName: file.getName() }))
-      .setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService
-      .createTextOutput(JSON.stringify({ status: 'error', message: String(err) }))
-      .setMimeType(ContentService.MimeType.JSON);
+```json
+{
+  "status": "success",
+  "fileId": "1abcDEF...",
+  "parsed": {
+    "title": "セブン-イレブン 渋谷店",
+    "total": 1280,
+    "category": "食費",
+    "summary": "おにぎり2個、緑茶、サンドイッチを購入"
   }
 }
 ```

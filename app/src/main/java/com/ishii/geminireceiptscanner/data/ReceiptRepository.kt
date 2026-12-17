@@ -3,18 +3,25 @@ package com.ishii.geminireceiptscanner.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import com.ishii.geminireceiptscanner.model.ParsedReceiptInfo
 import com.ishii.geminireceiptscanner.model.ReceiptRecord
 import com.ishii.geminireceiptscanner.model.ReceiptStats
 import com.ishii.geminireceiptscanner.model.ScannerSettings
 import com.ishii.geminireceiptscanner.model.UploadStatus
 import com.ishii.geminireceiptscanner.network.GasReceiptUploader
 import com.ishii.geminireceiptscanner.network.GasUploadResult
+import com.ishii.geminireceiptscanner.widget.ReceiptScannerWidget
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.util.UUID
 
 sealed class ProcessAndUploadOutcome {
-    data class Uploaded(val fileName: String, val message: String) : ProcessAndUploadOutcome()
+    data class Uploaded(
+        val fileName: String,
+        val message: String,
+        val parsed: ParsedReceiptInfo? = null
+    ) : ProcessAndUploadOutcome()
+
     data class QueuedForRetry(val fileName: String, val reason: String) : ProcessAndUploadOutcome()
     data class FailedBeforeQueue(val reason: String) : ProcessAndUploadOutcome()
 }
@@ -39,6 +46,10 @@ class ReceiptRepository(context: Context) {
     suspend fun loadPreviewBitmap(file: File): Bitmap? = imageProcessor.decodePreviewBitmap(file)
 
     fun saveSettings(updated: ScannerSettings): ScannerSettings = settingsStore.save(updated)
+
+    suspend fun refreshWidgets() {
+        ReceiptScannerWidget.updateAllWidgets(appContext)
+    }
 
     suspend fun uploadCapturedFile(rawCaptureFile: File): ProcessAndUploadOutcome {
         val currentSettings = settingsStore.current()
@@ -142,8 +153,17 @@ class ReceiptRepository(context: Context) {
                 if (!deleted && cachedFile.exists()) {
                     cachedFile.deleteOnExit()
                 }
-                historyStore.markSuccess(record.id, System.currentTimeMillis())
-                ProcessAndUploadOutcome.Uploaded(record.fileName, result.message)
+                historyStore.markSuccess(
+                    recordId = record.id,
+                    parsed = result.parsed,
+                    uploadedAtMillis = System.currentTimeMillis()
+                )
+                ReceiptScannerWidget.updateAllWidgets(appContext)
+                ProcessAndUploadOutcome.Uploaded(
+                    fileName = record.fileName,
+                    message = result.message,
+                    parsed = result.parsed
+                )
             }
 
             is GasUploadResult.Failure -> {

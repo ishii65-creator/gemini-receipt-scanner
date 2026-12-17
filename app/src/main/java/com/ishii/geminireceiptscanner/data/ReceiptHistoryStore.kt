@@ -2,6 +2,7 @@ package com.ishii.geminireceiptscanner.data
 
 import android.content.Context
 import android.util.Log
+import com.ishii.geminireceiptscanner.model.ParsedReceiptInfo
 import com.ishii.geminireceiptscanner.model.ReceiptRecord
 import com.ishii.geminireceiptscanner.model.ReceiptStats
 import com.ishii.geminireceiptscanner.model.ReceiptStorePayload
@@ -77,7 +78,11 @@ class ReceiptHistoryStore(context: Context) {
         }
     }
 
-    fun markSuccess(recordId: String, uploadedAtMillis: Long = System.currentTimeMillis()) {
+    fun markSuccess(
+        recordId: String,
+        parsed: ParsedReceiptInfo? = null,
+        uploadedAtMillis: Long = System.currentTimeMillis()
+    ) {
         synchronized(lock) {
             val updatedRecords = payload.records.map { rec ->
                 if (rec.id == recordId) {
@@ -85,7 +90,8 @@ class ReceiptHistoryStore(context: Context) {
                         status = UploadStatus.SUCCESS,
                         uploadedAtMillis = uploadedAtMillis,
                         cachedFilePath = null,
-                        errorMessage = null
+                        errorMessage = null,
+                        parsed = parsed ?: rec.parsed
                     )
                 } else {
                     rec
@@ -203,5 +209,27 @@ class ReceiptHistoryStore(context: Context) {
         private const val PREFS_NAME = "gemini_receipt_scanner_history"
         private const val KEY_PAYLOAD_JSON = "receipt_store_payload_v1"
         private const val MAX_COMPLETED_HISTORY = 60
+
+        private val readerJson = Json {
+            ignoreUnknownKeys = true
+        }
+
+        /**
+         * Reads today's completed receipt count directly from SharedPreferences.
+         * Safe to call from Jetpack Glance widgets even during cold start.
+         */
+        fun readTodayCount(context: Context): Int {
+            val prefs = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_PAYLOAD_JSON, null) ?: return 0
+            val payload = runCatching {
+                readerJson.decodeFromString<ReceiptStorePayload>(raw)
+            }.getOrNull() ?: return 0
+            val zone = ZoneId.systemDefault()
+            val today = LocalDate.now(zone)
+            return payload.successTimestamps.count { ts ->
+                Instant.ofEpochMilli(ts).atZone(zone).toLocalDate() == today
+            }
+        }
     }
 }

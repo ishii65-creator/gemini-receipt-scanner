@@ -21,6 +21,17 @@ enum class UploadStatus(val labelJa: String) {
 }
 
 @Serializable
+data class ParsedReceiptInfo(
+    val title: String = "",
+    val total: String = "",
+    val category: String = "",
+    val summary: String = ""
+) {
+    val hasDisplayData: Boolean
+        get() = title.isNotBlank() || total.isNotBlank() || category.isNotBlank() || summary.isNotBlank()
+}
+
+@Serializable
 data class ReceiptRecord(
     val id: String,
     val fileName: String,
@@ -29,7 +40,8 @@ data class ReceiptRecord(
     val status: UploadStatus = UploadStatus.UPLOADING,
     val cachedFilePath: String? = null,
     val fileSizeKb: Int = 0,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val parsed: ParsedReceiptInfo? = null
 )
 
 data class ReceiptStats(
