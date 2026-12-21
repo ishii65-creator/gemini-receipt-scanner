@@ -79,6 +79,10 @@ dependencies {
     implementation(libs.androidx.glance.appwidget)
     implementation(libs.androidx.glance.material3)
 
+    // Animated GIF rendering (Coil)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
+
     // Networking & Serialization
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)

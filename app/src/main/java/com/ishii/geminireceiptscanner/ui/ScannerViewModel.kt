@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ishii.geminireceiptscanner.ReceiptScannerApp
+import com.ishii.geminireceiptscanner.data.BackupExportResult
+import com.ishii.geminireceiptscanner.data.BackupImportResult
 import com.ishii.geminireceiptscanner.data.ProcessAndUploadOutcome
 import com.ishii.geminireceiptscanner.model.BatchPhase
 import com.ishii.geminireceiptscanner.model.ReceiptRecord
@@ -17,6 +19,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
+
+data class BackupStatusMessage(
+    val isError: Boolean,
+    val message: String
+)
 
 class ScannerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -35,6 +42,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private val _backupStatus = MutableStateFlow<BackupStatusMessage?>(null)
+    val backupStatus: StateFlow<BackupStatusMessage?> = _backupStatus.asStateFlow()
+
     fun createTempCaptureFile(): File = repository.createTempCaptureFile()
 
     fun deleteTempFile(file: File?) = repository.deleteTempFile(file)
@@ -52,9 +62,58 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         _statusBanner.value = null
     }
 
+    fun clearBackupStatus() {
+        _backupStatus.value = null
+    }
+
     fun saveSettings(updated: ScannerSettings) {
         repository.saveSettings(updated)
         _statusBanner.value = "設定を暗号化保存しました"
+    }
+
+    fun suggestBackupFileName(): String = repository.suggestBackupFileName()
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                when (val result = repository.exportBackupToUri(uri)) {
+                    is BackupExportResult.Success -> {
+                        val msg = "JSONバックアップを保存しました（履歴 ${result.recordCount}件・累計 ${result.totalCount}枚）"
+                        _backupStatus.value = BackupStatusMessage(isError = false, message = msg)
+                        _statusBanner.value = msg
+                    }
+                    is BackupExportResult.Failure -> {
+                        _backupStatus.value = BackupStatusMessage(isError = true, message = result.reason)
+                        _statusBanner.value = result.reason
+                    }
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun importBackup(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                when (val result = repository.importBackupFromUri(uri)) {
+                    is BackupImportResult.Success -> {
+                        val urlNote = if (result.hasGasUrl) "GAS URL 含む" else "GAS URL 未設定"
+                        val msg = "バックアップを復元しました（設定[$urlNote]・履歴 ${result.restoredRecordCount}件・累計 ${result.restoredTotalCount}枚）"
+                        _backupStatus.value = BackupStatusMessage(isError = false, message = msg)
+                        _statusBanner.value = msg
+                    }
+                    is BackupImportResult.Failure -> {
+                        _backupStatus.value = BackupStatusMessage(isError = true, message = result.reason)
+                        _statusBanner.value = result.reason
+                    }
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
     }
 
     fun uploadCapturedReceipt(rawCaptureFile: File) {

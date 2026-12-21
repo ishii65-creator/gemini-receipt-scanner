@@ -146,6 +146,24 @@ class ReceiptHistoryStore(context: Context) {
         synchronized(lock) { publishState() }
     }
 
+    fun exportPayload(): ReceiptStorePayload = synchronized(lock) {
+        payload.copy(
+            successTimestamps = payload.successTimestamps.toList(),
+            records = payload.records.toList()
+        )
+    }
+
+    fun importPayload(imported: ReceiptStorePayload) {
+        synchronized(lock) {
+            payload = ReceiptStorePayload(
+                successTimestamps = imported.successTimestamps.filter { it > 0L }.sorted(),
+                records = pruneRecords(imported.records)
+            )
+            persist(payload)
+            publishState()
+        }
+    }
+
     private fun pruneRecords(all: List<ReceiptRecord>): List<ReceiptRecord> {
         val pending = all.filter { it.status != UploadStatus.SUCCESS }
         val completed = all.filter { it.status == UploadStatus.SUCCESS }.take(MAX_COMPLETED_HISTORY)

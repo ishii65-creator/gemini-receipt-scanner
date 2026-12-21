@@ -2,6 +2,7 @@ package com.ishii.geminireceiptscanner.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -27,20 +28,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -60,6 +64,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -84,6 +89,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
+import coil.drawable.MovieDrawable
+import coil.request.ImageRequest
+import coil.request.repeatCount
 import com.ishii.geminireceiptscanner.R
 import com.ishii.geminireceiptscanner.model.BatchPhase
 import com.ishii.geminireceiptscanner.model.ReceiptRecord
@@ -97,6 +106,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private const val MAX_GALLERY_PICK_COUNT = 20
+private const val MASCOT_GIF_ASSET_NAME = "gemini_receipt.gif"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,9 +121,11 @@ fun ScannerAppScreen(
     val isBusy by viewModel.isBusy.collectAsState()
     val uploadProgress by viewModel.uploadProgress.collectAsState()
     val statusBanner by viewModel.statusBanner.collectAsState()
+    val backupStatus by viewModel.backupStatus.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showCameraScreen by remember { mutableStateOf(false) }
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
@@ -149,6 +161,22 @@ fun ScannerAppScreen(
         }
     }
 
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackup(uri)
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingImportUri = uri
+        }
+    }
+
     val launchCamera: () -> Unit = {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -178,6 +206,33 @@ fun ScannerAppScreen(
             onClose = { showCameraScreen = false }
         )
         return
+    }
+
+    pendingImportUri?.let { uriToRestore ->
+        AlertDialog(
+            onDismissRequest = { pendingImportUri = null },
+            title = { Text("JSONバックアップから復元", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "選択したJSONファイルの内容で、現在の設定（GAS URL・フォルダID・プレフィックス）・登録カウンター・送信履歴を上書き復元します。よろしいですか？"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingImportUri = null
+                        viewModel.importBackup(uriToRestore)
+                    }
+                ) {
+                    Text("復元する", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportUri = null }) {
+                    Text("キャンセル")
+                }
+            }
+        )
     }
 
     Scaffold(
@@ -255,7 +310,19 @@ fun ScannerAppScreen(
             else -> SettingsScreenContent(
                 modifier = Modifier.padding(innerPadding),
                 settings = settings,
-                onSaveSettings = viewModel::saveSettings
+                stats = stats,
+                recordCount = records.size,
+                isBusy = isBusy,
+                backupStatus = backupStatus,
+                onSaveSettings = viewModel::saveSettings,
+                onExportBackupClick = {
+                    viewModel.clearBackupStatus()
+                    exportBackupLauncher.launch(viewModel.suggestBackupFileName())
+                },
+                onImportBackupClick = {
+                    viewModel.clearBackupStatus()
+                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                }
             )
         }
     }
@@ -341,11 +408,10 @@ private fun HomeDashboardContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Image(
-                        painter = painterResource(R.drawable.mascot_scanner_hero),
-                        contentDescription = "カメラとレシートを持つジェミニくん",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(104.dp)
+                    AnimatedGeminiMascot(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(132.dp)
                     )
 
                     Button(
@@ -870,10 +936,74 @@ private fun ReceiptHistoryRow(
 }
 
 @Composable
+private fun AnimatedGeminiMascot(
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val hasGifAsset = remember(context) {
+        runCatching {
+            context.assets.open(MASCOT_GIF_ASSET_NAME).use { true }
+        }.getOrDefault(false)
+    }
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        if (hasGifAsset) {
+            val request = remember(context) {
+                runCatching {
+                    ImageRequest.Builder(context)
+                        .data("file:///android_asset/$MASCOT_GIF_ASSET_NAME")
+                        .repeatCount(MovieDrawable.REPEAT_INFINITE)
+                        .crossfade(false)
+                        .build()
+                }.getOrNull()
+            }
+
+            if (request != null) {
+                val fallbackPainter = painterResource(R.drawable.mascot_scanner_hero)
+                AsyncImage(
+                    model = request,
+                    contentDescription = "カメラとレシートを持つジェミニくん（アニメーション）",
+                    placeholder = fallbackPainter,
+                    error = fallbackPainter,
+                    fallback = fallbackPainter,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(16.dp))
+                )
+            } else {
+                Image(
+                    painter = painterResource(R.drawable.mascot_scanner_hero),
+                    contentDescription = "カメラとレシートを持つジェミニくん",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(104.dp)
+                )
+            }
+        } else {
+            Image(
+                painter = painterResource(R.drawable.mascot_scanner_hero),
+                contentDescription = "カメラとレシートを持つジェミニくん",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(104.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SettingsScreenContent(
     modifier: Modifier,
     settings: ScannerSettings,
-    onSaveSettings: (ScannerSettings) -> Unit
+    stats: ReceiptStats,
+    recordCount: Int,
+    isBusy: Boolean,
+    backupStatus: BackupStatusMessage?,
+    onSaveSettings: (ScannerSettings) -> Unit,
+    onExportBackupClick: () -> Unit,
+    onImportBackupClick: () -> Unit
 ) {
     var gasUrl by remember(settings.gasWebAppUrl) { mutableStateOf(settings.gasWebAppUrl) }
     var folderId by remember(settings.driveFolderId) { mutableStateOf(settings.driveFolderId) }
@@ -966,6 +1096,118 @@ private fun SettingsScreenContent(
             }
         }
 
+        Button(
+            onClick = {
+                onSaveSettings(
+                    ScannerSettings(
+                        gasWebAppUrl = gasUrl.trim(),
+                        driveFolderId = folderId.trim(),
+                        filePrefix = filePrefix.trim().ifBlank { ScannerSettings.DEFAULT_FILE_PREFIX }
+                    )
+                )
+            },
+            enabled = !isBusy,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+        ) {
+            Text("暗号化保存する", fontWeight = FontWeight.Bold)
+        }
+
+        // JSON Backup Export / Import Card
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "データのバックアップ・復元（JSON）",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "現在の設定（GAS URL・フォルダID・プレフィックス）、レシート登録カウンター（今日 ${stats.todayCount}枚 / 今月 ${stats.thisMonthCount}枚 / 先月 ${stats.lastMonthCount}枚 / 累計 ${stats.totalCount}枚）、送信履歴（${recordCount}件）を1つのJSONファイルへ保存・復元できます。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (backupStatus != null) {
+                    val bgColor = if (backupStatus.isError) Color(0xFFFEF2F2) else Color(0xFFECFDF5)
+                    val borderColor = if (backupStatus.isError) Color(0xFFEF4444) else Color(0xFF10B981)
+                    val textColor = if (backupStatus.isError) Color(0xFF991B1B) else Color(0xFF065F46)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(bgColor)
+                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (backupStatus.isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = textColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = backupStatus.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = textColor,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                FilledTonalButton(
+                    onClick = onExportBackupClick,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("データをJSONでエクスポート（保存）", fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = onImportBackupClick,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.UploadFile,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("JSONからインポート（復元）", fontWeight = FontWeight.Bold)
+                }
+
+                Text(
+                    text = "※ エクスポートされたJSONファイルにはGAS Webアプリ URLが含まれるため、保管先（Googleドライブやダウンロードフォルダ等）の取り扱いにご注意ください。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
@@ -988,23 +1230,6 @@ private fun SettingsScreenContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-        }
-
-        Button(
-            onClick = {
-                onSaveSettings(
-                    ScannerSettings(
-                        gasWebAppUrl = gasUrl.trim(),
-                        driveFolderId = folderId.trim(),
-                        filePrefix = filePrefix.trim().ifBlank { ScannerSettings.DEFAULT_FILE_PREFIX }
-                    )
-                )
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-        ) {
-            Text("暗号化保存する", fontWeight = FontWeight.Bold)
         }
 
         Spacer(modifier = Modifier.height(12.dp))

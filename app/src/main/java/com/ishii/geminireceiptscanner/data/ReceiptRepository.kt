@@ -13,9 +13,12 @@ import com.ishii.geminireceiptscanner.model.UploadStatus
 import com.ishii.geminireceiptscanner.network.GasReceiptUploader
 import com.ishii.geminireceiptscanner.network.GasUploadResult
 import com.ishii.geminireceiptscanner.widget.ReceiptScannerWidget
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 
 sealed class ProcessAndUploadOutcome {
@@ -57,6 +60,78 @@ class ReceiptRepository(context: Context) {
     suspend fun loadPreviewBitmap(file: File): Bitmap? = imageProcessor.decodePreviewBitmap(file)
 
     fun saveSettings(updated: ScannerSettings): ScannerSettings = settingsStore.save(updated)
+
+    fun suggestBackupFileName(): String = ScannerBackupSerializer.suggestBackupFileName()
+
+    suspend fun exportBackupToUri(uri: Uri): BackupExportResult = withContext(Dispatchers.IO) {
+        try {
+            val currentSettings = settingsStore.current()
+            val payload = historyStore.exportPayload()
+            val currentStats = historyStore.stats.value
+            val jsonText = ScannerBackupSerializer.encode(
+                settings = currentSettings,
+                payload = payload,
+                stats = currentStats
+            )
+            val bytes = jsonText.toByteArray(StandardCharsets.UTF_8)
+            val outputStream = appContext.contentResolver.openOutputStream(uri, "wt")
+                ?: appContext.contentResolver.openOutputStream(uri)
+                ?: return@withContext BackupExportResult.Failure("保存先ファイルを開けませんでした")
+
+            outputStream.use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            BackupExportResult.Success(
+                recordCount = payload.records.size,
+                totalCount = payload.successTimestamps.size,
+                byteCount = bytes.size
+            )
+        } catch (e: Exception) {
+            BackupExportResult.Failure("エクスポートに失敗しました: ${e.localizedMessage ?: "書き込みエラー"}")
+        }
+    }
+
+    suspend fun importBackupFromUri(uri: Uri): BackupImportResult = withContext(Dispatchers.IO) {
+        try {
+            val rawText = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(MAX_BACKUP_BYTES + 1)
+                var totalRead = 0
+                while (totalRead < buffer.size) {
+                    val read = input.read(buffer, totalRead, buffer.size - totalRead)
+                    if (read <= 0) break
+                    totalRead += read
+                }
+                if (totalRead > MAX_BACKUP_BYTES) {
+                    return@withContext BackupImportResult.Failure("ファイルサイズが大きすぎます（10MB以下のJSONファイルを選択してください）")
+                }
+                String(buffer, 0, totalRead, StandardCharsets.UTF_8)
+            } ?: return@withContext BackupImportResult.Failure("選択したファイルを開けませんでした")
+
+            val parsedDoc = ScannerBackupSerializer.decodeAndValidate(rawText).getOrElse { err ->
+                return@withContext BackupImportResult.Failure(
+                    err.message ?: "JSONファイルの読み込みに失敗しました"
+                )
+            }
+
+            settingsStore.save(parsedDoc.settings)
+            historyStore.importPayload(
+                com.ishii.geminireceiptscanner.model.ReceiptStorePayload(
+                    successTimestamps = parsedDoc.successTimestamps,
+                    records = parsedDoc.records
+                )
+            )
+            ReceiptScannerWidget.updateAllWidgets(appContext)
+
+            BackupImportResult.Success(
+                restoredRecordCount = parsedDoc.records.size,
+                restoredTotalCount = parsedDoc.successTimestamps.size,
+                hasGasUrl = parsedDoc.settings.gasWebAppUrl.isNotBlank()
+            )
+        } catch (e: Exception) {
+            BackupImportResult.Failure("インポートに失敗しました: ${e.localizedMessage ?: "読み込みエラー"}")
+        }
+    }
 
     suspend fun refreshWidgets() {
         ReceiptScannerWidget.updateAllWidgets(appContext)
@@ -306,5 +381,7 @@ class ReceiptRepository(context: Context) {
     companion object {
         // Gentle spacing between serial GAS uploads to reduce 503 burst throttling
         private const val SERIAL_UPLOAD_INTERVAL_MS = 400L
+        // Guard against accidentally selecting huge non-JSON files during SAF import
+        private const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
     }
 }
