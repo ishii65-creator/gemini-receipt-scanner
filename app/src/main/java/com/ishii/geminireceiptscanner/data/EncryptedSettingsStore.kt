@@ -27,11 +27,13 @@ class EncryptedSettingsStore(context: Context) {
     fun save(updated: ScannerSettings): ScannerSettings {
         val normalized = ScannerSettings(
             gasWebAppUrl = updated.gasWebAppUrl.trim(),
+            ledgerGasWebAppUrl = updated.ledgerGasWebAppUrl.trim(),
             driveFolderId = updated.driveFolderId.trim(),
             filePrefix = sanitizePrefix(updated.filePrefix)
         )
         prefs.edit()
             .putString(KEY_GAS_URL, normalized.gasWebAppUrl)
+            .putString(KEY_LEDGER_GAS_URL, normalized.ledgerGasWebAppUrl)
             .putString(KEY_FOLDER_ID, normalized.driveFolderId)
             .putString(KEY_FILE_PREFIX, normalized.filePrefix)
             .apply()
@@ -42,6 +44,7 @@ class EncryptedSettingsStore(context: Context) {
     private fun loadSettings(): ScannerSettings {
         return ScannerSettings(
             gasWebAppUrl = prefs.getString(KEY_GAS_URL, "").orEmpty(),
+            ledgerGasWebAppUrl = prefs.getString(KEY_LEDGER_GAS_URL, "").orEmpty(),
             driveFolderId = prefs.getString(KEY_FOLDER_ID, "").orEmpty(),
             filePrefix = sanitizePrefix(
                 prefs.getString(KEY_FILE_PREFIX, ScannerSettings.DEFAULT_FILE_PREFIX).orEmpty()
@@ -86,6 +89,7 @@ class EncryptedSettingsStore(context: Context) {
         private const val TAG = "EncryptedSettingsStore"
         private const val PREFS_NAME = "gemini_receipt_scanner_secure_prefs"
         private const val KEY_GAS_URL = "gas_web_app_url"
+        private const val KEY_LEDGER_GAS_URL = "ledger_gas_web_app_url"
         private const val KEY_FOLDER_ID = "drive_folder_id"
         private const val KEY_FILE_PREFIX = "file_prefix"
     }

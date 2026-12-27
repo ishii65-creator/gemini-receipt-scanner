@@ -155,6 +155,7 @@ object ScannerBackupSerializer {
 
         val cleanSettings = ScannerSettings(
             gasWebAppUrl = decoded.settings.gasWebAppUrl.trim(),
+            ledgerGasWebAppUrl = decoded.settings.ledgerGasWebAppUrl.trim(),
             driveFolderId = decoded.settings.driveFolderId.trim(),
             filePrefix = decoded.settings.filePrefix
                 .trim()

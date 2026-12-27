@@ -4,12 +4,17 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import com.ishii.geminireceiptscanner.model.BatchPhase
+import com.ishii.geminireceiptscanner.model.LedgerEntry
+import com.ishii.geminireceiptscanner.model.LedgerEntryDraft
 import com.ishii.geminireceiptscanner.model.ParsedReceiptInfo
 import com.ishii.geminireceiptscanner.model.ReceiptRecord
 import com.ishii.geminireceiptscanner.model.ReceiptStats
 import com.ishii.geminireceiptscanner.model.ScannerSettings
 import com.ishii.geminireceiptscanner.model.UploadProgressState
 import com.ishii.geminireceiptscanner.model.UploadStatus
+import com.ishii.geminireceiptscanner.network.GasLedgerClient
+import com.ishii.geminireceiptscanner.network.GasLedgerListResult
+import com.ishii.geminireceiptscanner.network.GasLedgerMutationResult
 import com.ishii.geminireceiptscanner.network.GasReceiptUploader
 import com.ishii.geminireceiptscanner.network.GasUploadResult
 import com.ishii.geminireceiptscanner.widget.ReceiptScannerWidget
@@ -46,12 +51,16 @@ class ReceiptRepository(context: Context) {
 
     val settingsStore = EncryptedSettingsStore(appContext)
     val historyStore = ReceiptHistoryStore(appContext)
+    val ledgerStore = LedgerStore(appContext)
     val imageProcessor = ReceiptImageProcessor(appContext)
     private val uploader = GasReceiptUploader()
+    private val ledgerClient = GasLedgerClient()
 
     val settings: StateFlow<ScannerSettings> = settingsStore.settings
     val records: StateFlow<List<ReceiptRecord>> = historyStore.records
     val stats: StateFlow<ReceiptStats> = historyStore.stats
+    val ledgerEntries: StateFlow<List<LedgerEntry>> = ledgerStore.entries
+    val ledgerLastSyncedAtMillis: StateFlow<Long?> = ledgerStore.lastSyncedAtMillis
 
     fun createTempCaptureFile(): File = imageProcessor.createTempCaptureFile()
 
@@ -60,6 +69,68 @@ class ReceiptRepository(context: Context) {
     suspend fun loadPreviewBitmap(file: File): Bitmap? = imageProcessor.decodePreviewBitmap(file)
 
     fun saveSettings(updated: ScannerSettings): ScannerSettings = settingsStore.save(updated)
+
+    suspend fun syncLedgerEntries(): GasLedgerListResult {
+        val url = settingsStore.current().ledgerGasWebAppUrl
+        val result = ledgerClient.fetchEntries(url)
+        if (result is GasLedgerListResult.Success) {
+            ledgerStore.replaceAll(result.entries, System.currentTimeMillis())
+        }
+        return result
+    }
+
+    suspend fun addLedgerEntry(draft: LedgerEntryDraft): GasLedgerMutationResult {
+        val url = settingsStore.current().ledgerGasWebAppUrl
+        val result = ledgerClient.addEntry(url, draft)
+        if (result is GasLedgerMutationResult.Success) {
+            val returned = result.entry
+            if (returned != null) {
+                ledgerStore.upsertEntry(returned, System.currentTimeMillis())
+            } else {
+                syncLedgerEntries()
+            }
+        }
+        return result
+    }
+
+    suspend fun updateLedgerEntry(draft: LedgerEntryDraft): GasLedgerMutationResult {
+        val url = settingsStore.current().ledgerGasWebAppUrl
+        val result = ledgerClient.updateEntry(url, draft)
+        if (result is GasLedgerMutationResult.Success) {
+            val returned = result.entry
+            if (returned != null) {
+                ledgerStore.upsertEntry(returned, System.currentTimeMillis())
+            } else if (!draft.entryId.isNullOrBlank()) {
+                ledgerStore.upsertEntry(
+                    LedgerEntry(
+                        entryId = draft.entryId,
+                        receiptId = draft.receiptId,
+                        purchaseDate = LedgerEntry.normalizeDateString(draft.purchaseDate),
+                        storeName = draft.storeName.trim(),
+                        itemName = draft.itemName.trim(),
+                        amount = draft.amount,
+                        tag = draft.tag.trim(),
+                        mode = draft.mode.trim(),
+                        memo = draft.memo.trim(),
+                        registeredAt = draft.registeredAt
+                    ),
+                    System.currentTimeMillis()
+                )
+            } else {
+                syncLedgerEntries()
+            }
+        }
+        return result
+    }
+
+    suspend fun deleteLedgerEntry(entryId: String): GasLedgerMutationResult {
+        val url = settingsStore.current().ledgerGasWebAppUrl
+        val result = ledgerClient.deleteEntry(url, entryId)
+        if (result is GasLedgerMutationResult.Success) {
+            ledgerStore.removeEntry(result.deletedEntryId ?: entryId, System.currentTimeMillis())
+        }
+        return result
+    }
 
     fun suggestBackupFileName(): String = ScannerBackupSerializer.suggestBackupFileName()
 

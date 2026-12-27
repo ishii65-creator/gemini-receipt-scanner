@@ -10,10 +10,14 @@ import com.ishii.geminireceiptscanner.data.BackupExportResult
 import com.ishii.geminireceiptscanner.data.BackupImportResult
 import com.ishii.geminireceiptscanner.data.ProcessAndUploadOutcome
 import com.ishii.geminireceiptscanner.model.BatchPhase
+import com.ishii.geminireceiptscanner.model.LedgerEntry
+import com.ishii.geminireceiptscanner.model.LedgerEntryDraft
 import com.ishii.geminireceiptscanner.model.ReceiptRecord
 import com.ishii.geminireceiptscanner.model.ReceiptStats
 import com.ishii.geminireceiptscanner.model.ScannerSettings
 import com.ishii.geminireceiptscanner.model.UploadProgressState
+import com.ishii.geminireceiptscanner.network.GasLedgerListResult
+import com.ishii.geminireceiptscanner.network.GasLedgerMutationResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +36,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     val settings: StateFlow<ScannerSettings> = repository.settings
     val records: StateFlow<List<ReceiptRecord>> = repository.records
     val stats: StateFlow<ReceiptStats> = repository.stats
+    val ledgerEntries: StateFlow<List<LedgerEntry>> = repository.ledgerEntries
+    val ledgerLastSyncedAtMillis: StateFlow<Long?> = repository.ledgerLastSyncedAtMillis
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -44,6 +50,15 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     private val _backupStatus = MutableStateFlow<BackupStatusMessage?>(null)
     val backupStatus: StateFlow<BackupStatusMessage?> = _backupStatus.asStateFlow()
+
+    private val _isLedgerSyncing = MutableStateFlow(false)
+    val isLedgerSyncing: StateFlow<Boolean> = _isLedgerSyncing.asStateFlow()
+
+    private val _isLedgerSaving = MutableStateFlow(false)
+    val isLedgerSaving: StateFlow<Boolean> = _isLedgerSaving.asStateFlow()
+
+    private val _ledgerError = MutableStateFlow<String?>(null)
+    val ledgerError: StateFlow<String?> = _ledgerError.asStateFlow()
 
     fun createTempCaptureFile(): File = repository.createTempCaptureFile()
 
@@ -64,6 +79,99 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearBackupStatus() {
         _backupStatus.value = null
+    }
+
+    fun clearLedgerError() {
+        _ledgerError.value = null
+    }
+
+    fun syncLedger(silentIfNotConfigured: Boolean = false) {
+        if (silentIfNotConfigured && settings.value.ledgerGasWebAppUrl.isBlank()) return
+        if (_isLedgerSyncing.value) return
+        viewModelScope.launch {
+            _isLedgerSyncing.value = true
+            _ledgerError.value = null
+            try {
+                when (val result = repository.syncLedgerEntries()) {
+                    is GasLedgerListResult.Success -> {
+                        if (!silentIfNotConfigured) {
+                            _statusBanner.value = "家計簿データを更新しました（${result.entries.size}件）"
+                        }
+                    }
+                    is GasLedgerListResult.Failure -> {
+                        _ledgerError.value = result.reason
+                        if (!silentIfNotConfigured) {
+                            _statusBanner.value = result.reason
+                        }
+                    }
+                }
+            } finally {
+                _isLedgerSyncing.value = false
+            }
+        }
+    }
+
+    fun addLedgerEntry(draft: LedgerEntryDraft, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            _isLedgerSaving.value = true
+            _ledgerError.value = null
+            try {
+                when (val result = repository.addLedgerEntry(draft)) {
+                    is GasLedgerMutationResult.Success -> {
+                        _statusBanner.value = "スプレッドシートへ1件追加しました（${draft.itemName}）"
+                        onSuccess()
+                    }
+                    is GasLedgerMutationResult.Failure -> {
+                        _ledgerError.value = result.reason
+                        _statusBanner.value = result.reason
+                    }
+                }
+            } finally {
+                _isLedgerSaving.value = false
+            }
+        }
+    }
+
+    fun updateLedgerEntry(draft: LedgerEntryDraft, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            _isLedgerSaving.value = true
+            _ledgerError.value = null
+            try {
+                when (val result = repository.updateLedgerEntry(draft)) {
+                    is GasLedgerMutationResult.Success -> {
+                        _statusBanner.value = "明細を更新しました（${draft.itemName}）"
+                        onSuccess()
+                    }
+                    is GasLedgerMutationResult.Failure -> {
+                        _ledgerError.value = result.reason
+                        _statusBanner.value = result.reason
+                    }
+                }
+            } finally {
+                _isLedgerSaving.value = false
+            }
+        }
+    }
+
+    fun deleteLedgerEntry(entryId: String, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            _isLedgerSaving.value = true
+            _ledgerError.value = null
+            try {
+                when (val result = repository.deleteLedgerEntry(entryId)) {
+                    is GasLedgerMutationResult.Success -> {
+                        _statusBanner.value = "明細を削除しました"
+                        onSuccess()
+                    }
+                    is GasLedgerMutationResult.Failure -> {
+                        _ledgerError.value = result.reason
+                        _statusBanner.value = result.reason
+                    }
+                }
+            } finally {
+                _isLedgerSaving.value = false
+            }
+        }
     }
 
     fun saveSettings(updated: ScannerSettings) {

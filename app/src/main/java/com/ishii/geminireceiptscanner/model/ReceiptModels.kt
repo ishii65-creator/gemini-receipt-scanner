@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ScannerSettings(
     val gasWebAppUrl: String = "",
+    val ledgerGasWebAppUrl: String = "",
     val driveFolderId: String = "",
     val filePrefix: String = DEFAULT_FILE_PREFIX
 ) {

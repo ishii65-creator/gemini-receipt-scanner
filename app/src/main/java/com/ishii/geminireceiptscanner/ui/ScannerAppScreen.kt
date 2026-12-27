@@ -122,6 +122,11 @@ fun ScannerAppScreen(
     val uploadProgress by viewModel.uploadProgress.collectAsState()
     val statusBanner by viewModel.statusBanner.collectAsState()
     val backupStatus by viewModel.backupStatus.collectAsState()
+    val ledgerEntries by viewModel.ledgerEntries.collectAsState()
+    val ledgerLastSyncedAtMillis by viewModel.ledgerLastSyncedAtMillis.collectAsState()
+    val isLedgerSyncing by viewModel.isLedgerSyncing.collectAsState()
+    val isLedgerSaving by viewModel.isLedgerSaving.collectAsState()
+    val ledgerError by viewModel.ledgerError.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showCameraScreen by remember { mutableStateOf(false) }
@@ -214,7 +219,7 @@ fun ScannerAppScreen(
             title = { Text("JSONバックアップから復元", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "選択したJSONファイルの内容で、現在の設定（GAS URL・フォルダID・プレフィックス）・登録カウンター・送信履歴を上書き復元します。よろしいですか？"
+                    "選択したJSONファイルの内容で、現在の設定（GAS URL・スプレッドシート連携 URL・フォルダID・プレフィックス）・登録カウンター・送信履歴を上書き復元します。よろしいですか？"
                 )
             },
             confirmButton = {
@@ -255,10 +260,13 @@ fun ScannerAppScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (settings.gasWebAppUrl.isNotBlank()) {
-                                    "Drive保存・Gemini AI読取・Notion自動登録"
-                                } else {
-                                    "設定タブで GAS Webアプリ URL を登録してください"
+                                text = when (selectedTab) {
+                                    1 -> "家計簿データ（スプレッドシート連携）"
+                                    else -> if (settings.gasWebAppUrl.isNotBlank()) {
+                                        "Drive保存・Gemini AI読取・Notion自動登録"
+                                    } else {
+                                        "設定タブで GAS Webアプリ URL を登録してください"
+                                    }
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -281,6 +289,12 @@ fun ScannerAppScreen(
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = null) },
+                    label = { Text("履歴") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
                     icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                     label = { Text("設定") }
                 )
@@ -304,7 +318,23 @@ fun ScannerAppScreen(
                 onRetrySingleClick = viewModel::retryRecord,
                 onRetryAllClick = viewModel::retryAllPending,
                 onDiscardPendingClick = viewModel::discardPendingRecord,
-                onOpenSettingsClick = { selectedTab = 1 }
+                onOpenSettingsClick = { selectedTab = 2 }
+            )
+
+            1 -> LedgerHistoryScreenContent(
+                modifier = Modifier.padding(innerPadding),
+                ledgerGasWebAppUrl = settings.ledgerGasWebAppUrl,
+                entries = ledgerEntries,
+                lastSyncedAtMillis = ledgerLastSyncedAtMillis,
+                isSyncing = isLedgerSyncing,
+                isSaving = isLedgerSaving,
+                errorMessage = ledgerError,
+                onRefreshClick = { viewModel.syncLedger(silentIfNotConfigured = false) },
+                onAutoSyncIfNeeded = { viewModel.syncLedger(silentIfNotConfigured = true) },
+                onAddEntry = viewModel::addLedgerEntry,
+                onUpdateEntry = viewModel::updateLedgerEntry,
+                onDeleteEntry = viewModel::deleteLedgerEntry,
+                onOpenSettingsClick = { selectedTab = 2 }
             )
 
             else -> SettingsScreenContent(
@@ -1006,9 +1036,11 @@ private fun SettingsScreenContent(
     onImportBackupClick: () -> Unit
 ) {
     var gasUrl by remember(settings.gasWebAppUrl) { mutableStateOf(settings.gasWebAppUrl) }
+    var ledgerGasUrl by remember(settings.ledgerGasWebAppUrl) { mutableStateOf(settings.ledgerGasWebAppUrl) }
     var folderId by remember(settings.driveFolderId) { mutableStateOf(settings.driveFolderId) }
     var filePrefix by remember(settings.filePrefix) { mutableStateOf(settings.filePrefix) }
     var showGasUrl by remember { mutableStateOf(false) }
+    var showLedgerGasUrl by remember { mutableStateOf(false) }
 
     val previewTimestamp = remember {
         LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
@@ -1039,7 +1071,7 @@ private fun SettingsScreenContent(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = "GAS Webアプリ URL・フォルダID・プレフィックスは EncryptedSharedPreferences (AES256-GCM) で端末内に暗号化保存されます。",
+                    text = "GAS Webアプリ URL・スプレッドシート連携 URL・フォルダID・プレフィックスは EncryptedSharedPreferences (AES256-GCM) で端末内に暗号化保存されます。",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -1059,7 +1091,7 @@ private fun SettingsScreenContent(
                 OutlinedTextField(
                     value = gasUrl,
                     onValueChange = { gasUrl = it },
-                    label = { Text("GAS Webアプリ URL") },
+                    label = { Text("レシート送信用 GAS Webアプリ URL") },
                     placeholder = { Text("https://script.google.com/macros/s/.../exec") },
                     singleLine = true,
                     visualTransformation = if (showGasUrl) VisualTransformation.None else PasswordVisualTransformation(),
@@ -1071,7 +1103,26 @@ private fun SettingsScreenContent(
                             )
                         }
                     },
-                    supportingText = { Text("リダイレクト追従付き HTTP POST (JSON) で画像を送信します") },
+                    supportingText = { Text("撮影・選択したレシート画像を Drive 保存＆Notion 登録する GAS URL") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = ledgerGasUrl,
+                    onValueChange = { ledgerGasUrl = it },
+                    label = { Text("スプレッドシート連携用 GAS Webアプリ URL") },
+                    placeholder = { Text("https://script.google.com/macros/s/.../exec") },
+                    singleLine = true,
+                    visualTransformation = if (showLedgerGasUrl) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showLedgerGasUrl = !showLedgerGasUrl }) {
+                            Icon(
+                                imageVector = if (showLedgerGasUrl) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = "表示切替"
+                            )
+                        }
+                    },
+                    supportingText = { Text("履歴タブで「家計簿データ」シートの取得・編集・削除・手動追加を行う GAS URL") },
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -1101,6 +1152,7 @@ private fun SettingsScreenContent(
                 onSaveSettings(
                     ScannerSettings(
                         gasWebAppUrl = gasUrl.trim(),
+                        ledgerGasWebAppUrl = ledgerGasUrl.trim(),
                         driveFolderId = folderId.trim(),
                         filePrefix = filePrefix.trim().ifBlank { ScannerSettings.DEFAULT_FILE_PREFIX }
                     )
